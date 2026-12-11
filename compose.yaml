@@ -1,0 +1,45 @@
+services:
+  api-minutas:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tjma-api-minutas
+    ports:
+      - "8000:8000"
+    environment:
+      - TJMA_API_KEY=${TJMA_API_KEY:-chave_padrao_desenvolvimento_com_32_caracteres}
+      - CHROMA_PATH=/app/chroma_db
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5:7b}
+      - EMBEDDING_DEVICE=${EMBEDDING_DEVICE:-cpu}
+      - HF_HUB_DISABLE_XET=1
+      - HF_HUB_DOWNLOAD_TIMEOUT=600
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - ./chroma_db:/app/chroma_db
+      - hf_cache:/app/.cache/huggingface
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 120s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.streamlit
+    container_name: tjma-frontend-minutas
+    ports:
+      - "8501:8501"
+    environment:
+      - TJMA_API_KEY=chave_secreta_tjma_com_mais_de_32_caracteres_2026
+      - MINUTAS_API_URL=http://api-minutas:8000
+    depends_on:
+      api-minutas:
+        condition: service_healthy
+
+volumes:
+  hf_cache:
