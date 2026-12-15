@@ -129,6 +129,7 @@ def guarded(operation):
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     except Exception:
+        logging.exception("Falha interna durante a geração da minuta:")
         raise HTTPException(500, "Falha interna durante a geração da minuta.") from None
     finally:
         app.state.busy.release()

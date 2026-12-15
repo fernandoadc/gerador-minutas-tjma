@@ -1,4 +1,3 @@
-# src/rag_pipeline.py
 import os
 import re
 import time
@@ -79,10 +78,8 @@ def buscar_rag_com_chunking(
     k_relevantes: int = K_DOCUMENTOS_RELEVANTES,
     usar_roteamento_autonomo: bool = USAR_ROTEAMENTO_AUTONOMO,
 ) -> tuple[list[str], str]:
-    # Chunking do Inteiro Teor de entrada
     chunks_entrada = fatiar_inteiro_teor(texto_inteiro_teor)
 
-    # Vetorização dos chunks com BumbaLM-Embedding-4B-v0.1
     vetores_chunks = (
         modelo_embeddings.encode(
             chunks_entrada, batch_size=8, show_progress_bar=False, convert_to_numpy=True
@@ -91,30 +88,28 @@ def buscar_rag_com_chunking(
         .tolist()
     )
 
-    # Busca global para inferir a macroclasse
-    res_global = colecao_chroma.query(
-        query_embeddings=vetores_chunks,
-        n_results=5,
-        where={"numero_processo": {"$ne": proc_id}},
-    )
-    votos = defaultdict(float)
-    for lista_metas, lista_dists in zip(res_global["metadatas"], res_global["distances"]):
-        for meta, dist in zip(lista_metas, lista_dists):
-            votos[meta["macroclasse"]] += max(0.0, 1.0 - dist)
+    # Executa busca global apenas se o roteamento autônomo estiver ativo ou sem macroclasse definida
+    if usar_roteamento_autonomo or not macroclasse_alvo:
+        res_global = colecao_chroma.query(
+            query_embeddings=vetores_chunks,
+            n_results=5,
+            where={"numero_processo": {"$ne": proc_id}},
+        )
+        votos = defaultdict(float)
+        for lista_metas, lista_dists in zip(res_global["metadatas"], res_global["distances"]):
+            for meta, dist in zip(lista_metas, lista_dists):
+                votos[meta["macroclasse"]] += max(0.0, 1.0 - dist)
 
-    macro_inferida = (
-        max(votos.items(), key=lambda x: x[1])[0]
-        if votos
-        else (macroclasse_alvo or MACROCLASSES_VALIDAS[0])
-    )
+        macro_inferida = (
+            max(votos.items(), key=lambda x: x[1])[0]
+            if votos
+            else (macroclasse_alvo or MACROCLASSES_VALIDAS[0])
+        )
+        classe_filtro = macro_inferida
+    else:
+        macro_inferida = macroclasse_alvo
+        classe_filtro = macroclasse_alvo
 
-    classe_filtro = (
-        macro_inferida
-        if (usar_roteamento_autonomo or not macroclasse_alvo)
-        else macroclasse_alvo
-    )
-
-    # Busca semântica filtrada na macroclasse e consolidação dos Top-K chunks únicos
     res_filtrada = colecao_chroma.query(
         query_embeddings=vetores_chunks,
         n_results=k_relevantes,
@@ -151,32 +146,35 @@ def preparar_contexto_rag_limpo(chunks_rag: list[str]) -> str:
         t = trecho
         for padrao, substituto in mapa_substituicoes.items():
             t = re.sub(padrao, substituto, t, flags=re.IGNORECASE)
-        textos_limpos.append(f"--- Exemplo de Referência {i} ---\n{t.strip()}")
+        textos_limpos.append(f"--- Padrão Redacional {i} ---\n{t.strip()}")
     return "\n\n".join(textos_limpos)
 
 
 def montar_prompt_final_v2(macroclasse: str, chunks_rag: list[str], texto_autos: str) -> str:
     contexto_formatado = preparar_contexto_rag_limpo(chunks_rag)
 
-    return f"""Você atuará como um Juiz de Direito do Tribunal de Justiça do Estado do Maranhão (TJMA), redigindo uma minuta de sentença cível completa, fundamentada e pronta para assinatura. Sua linguagem deve ser técnica, impessoal, erudita e estamente aderente à norma culta, redigida em prosa jurídica contínua (sem listas numeradas ou tópicos no corpo da sentença).
+    return f"""Você atuará como um Juiz de Direito do Tribunal de Justiça do Estado do Maranhão (TJMA), redigindo uma minuta de sentença cível completa, fundamentada e pronta para assinatura. Sua linguagem deve ser técnica, impessoal, erudita e estritamente aderente à norma culta, redigida em prosa jurídica contínua (sem listas numeradas ou tópicos no corpo da sentença).
 
 # REGRAS JURÍDICAS E DE CONTROLE DE ALUCINAÇÃO
-1. **Legislação Vigente:** Utilize exclusivamente normas vigentes (CPC/2015 — Lei nº 13.105/2015, CDC, Lei nº 9.099/95) e os fundamentos das SENTENÇAS DE REFERÊNCIA. É terminantemente proibido citar artigos de leis revogadas (como o art. 273 do CPC/1973; para tutela de urgência utilize o art. 300 do CPC/2015).
+1. **Rigor Dogmático e Legislação Vigente:**
+   - Utilize exclusivamente normas vigentes (CPC/2015 — Lei nº 13.105/2015, CDC — Lei nº 8.078/1990, Código Civil e Lei nº 9.099/1995), os dispositivos legais pertinentes citados em `# AUTOS DO PROCESSO` e as teses jurídicas dos `# PADRÕES REDACIONAIS DO TJMA`.
+   - É proibido citar leis revogadas (como CPC/1973) ou números de Súmulas, Temas Repetitivos e IRDRs que não estejam literalmente escritos em `# PADRÕES REDACIONAIS DO TJMA` ou `# AUTOS DO PROCESSO`.
+   - Em ações de empréstimo consignado (CDC), o ônus de comprovar a regularidade da contratação e a disponibilidade do crédito pertence à instituição financeira (art. 373, II, do CPC/2015 e art. 14 do CDC). A improcedência ocorre quando o banco comprova o negócio e o recebimento do valor; a litigância de má-fé (arts. 80, II, e 81 do CPC/2015) decorre exclusivamente da alteração intencional da verdade dos fatos comprovada nos autos.
 2. **Aderência Estrita à Macroclasse (`{macroclasse}`):**
-  - A fundamentação e o dispositivo devem conduzir obrigatoriamente ao desfecho da categoria acima (extinção sem mérito, improcedência, procedência parcial ou total).
-  - Se a categoria for de procedência parcial, discrimine expressamente quais pedidos foram acolhidos e quais foram rejeitados.
+   - A fundamentação e o dispositivo devem conduzir obrigatoriamente ao desfecho da categoria acima.
+   - Se houver condenação por litigância de má-fé, demonstre o dolo processual com base nas provas dos autos, fixe percentual específico de multa (ex.: 2% ou 5% sobre o valor atualizado da causa, conforme art. 81 do CPC/2015) e esclareça que a gratuidade de justiça não afasta a obrigação de pagar a multa (art. 98, § 4º, do CPC/2015).
 3. **Estrutura Forense Obrigatória (Art. 489 do CPC — em prosa jurídica contínua):**
-   Organize a minuta exatamente nas três seções abaixo, usando apenas os títulos em negrito e caixa alta (NÃO use símbolos # de Markdown e NÃO repita títulos):
-- **RELATÓRIO**: síntese objetiva dos pedidos da petição inicial, da defesa/contestação (se houver nos autos) e das provas documentais relatadas (ou dispensa nos termos do art. 38 da Lei nº 9.099/95 nos Juizados Especiais).
-- **FUNDAMENTAÇÃO**: desenvolvimento jurídico aprofundado em pelo menos 3 parágrafos contínuos, articulando premissa fática (com base estrita nas peças abaixo), normas do CDC/CPC e precedentes das sentenças de referência.
-- **DISPOSITIVO**: contendo explicitamente a fórmula decisória ("Ante o exposto, JULGO [PROCEDENTE / PARCIALMENTE PROCEDENTE / IMPROCEDENTE / EXTINTO O PROCESSO]..."), o dispositivo legal correspondente (ex.: art. 487, I ou art. 485 do CPC/2015, ou art. 51 da Lei nº 9.099/95), a confirmação ou revogação de eventual tutela de urgência (jamais concedendo tutela provisória "até o julgamento" na própria sentença), custas/honorários se cabíveis e o encerramento padrão: "Publique-se. Registre-se. Intimem-se."
-4. **Uso Exclusivo dos Dados Reais dos Autos e Proibição de Colchetes:**
-- Extraia obrigatoriamente os nomes reais das partes, instituições financeiras, datas, contratos e valores monetários informados em `# AUTOS DO PROCESSO`.
-  - JAMAIS utilize etiquetas entre colchetes como [NOME_REQUERENTE], [VALOR_MONETARIO], [LOCALIZACAO] ou [DATA DA SENTENÇA]. Se algum dado específico não estiver legível nos autos, redija de forma técnica por extenso (ex.: "conforme valor apontado na inicial" ou "a ser apurado em liquidação") e registre a pendência nas Notas de Conferência.
-5. **Sem Cabeçalho ou Assinatura Institucional:** Não inclua cabeçalho do tribunal no topo nem local, data ou linha de assinatura do juiz ao final, pois o sistema PJe insere esses elementos automaticamente.
-6. **Auditoria Pós-Decisão:** Após encerrar o dispositivo com "Publique-se. Registre-se. Intimem-se.", insira exatamente o separador `=== NOTAS DE CONFERÊNCIA ===` e liste de 3 a 5 pontos críticos que o assessor humano deve verificar nos autos antes da assinatura.
+   Organize a minuta exatamente nas três seções abaixo, usando apenas os títulos em negrito e caixa alta (NÃO use símbolos # de Markdown):
+- **RELATÓRIO**: síntese objetiva da inicial (incluindo pedidos, valor da causa e justiça gratuita), da contestação, da réplica e das provas documentais.
+- **FUNDAMENTAÇÃO**: desenvolvimento jurídico aprofundado em pelo menos 3 parágrafos contínuos, articulando a premissa fática (com base estrita em `# AUTOS DO PROCESSO`) e as normas aplicáveis ao caso.
+- **DISPOSITIVO**: contendo explicitamente a fórmula decisória com concordância gramatical correta ("Ante o exposto, JULGO IMPROCEDENTES os pedidos formulados na inicial..." ou fórmula equivalente da macroclasse), o dispositivo legal do julgamento (ex.: **art. 487, I, do CPC/2015** para improcedência de mérito), eventual condenação específica em multa por litigância de má-fé (arts. 80, II, e 81 do CPC/2015), a condenação em custas processuais e honorários advocatícios fixados em percentual concreto (10% a 20% sobre o valor atualizado da causa, art. 85, § 2º, do CPC/2015), a deliberação sobre a justiça gratuita se requerida nos autos (art. 98, §§ 3º e 4º, do CPC/2015), sem expedir ofícios administrativos impertinentes (como ao BACEN), encerrando exatamente com: "Publique-se. Registre-se. Intimem-se."
+4. **Isolamento Fático e Proibição de Colchetes:**
+   - Utilize `# PADRÕES REDACIONAIS DO TJMA` apenas como inspiração silenciosa de estilo, estrutura e tese; JAMAIS mencione as expressões "Padrão Redacional", "Exemplo de Referência" ou "sentença de referência" no texto da minuta, nem importe fatos, nomes ou contratos deles.
+   - Extraia os dados reais de `# AUTOS DO PROCESSO` e JAMAIS utilize etiquetas entre colchetes como [Data da Sentença] ou [NOME_REQUERENTE].
+5. **Sem Cabeçalho ou Assinatura:** Não inclua cabeçalho do tribunal no topo nem comarca, data ou assinatura do juiz ao final.
+6. **Auditoria Pós-Decisão:** Após "Publique-se. Registre-se. Intimem-se.", insira exatamente `=== NOTAS DE CONFERÊNCIA ===` e liste de 3 a 5 pontos críticos de revisão humana.
 
-# SENTENÇAS DE REFERÊNCIA DO TJMA (MACROCLASSE: {macroclasse})
+# PADRÕES REDACIONAIS DO TJMA (MACROCLASSE: {macroclasse})
 {contexto_formatado}
 
 # AUTOS DO PROCESSO (PEÇAS PROCESSUAIS — INTEIRO TEOR):
@@ -196,12 +194,6 @@ def pos_processar_saida_qwen(resposta_bruta: str) -> tuple[str, str]:
     )
     minuta = partes[0].strip()
     notas = partes[1].strip() if len(partes) > 1 else ""
-    minuta = re.sub(
-        r"^(?:#*\s*\**\s*RELAT[ÓO]RIO\s*\**\s*\n+)+",
-        "**RELATÓRIO**\n\n",
-        minuta,
-        flags=re.IGNORECASE,
-    )
 
     minuta = re.sub(
         r"(?m)^#*\s*\**\s*RELAT[ÓO]RIO\s*\**\s*:?$",
@@ -210,7 +202,7 @@ def pos_processar_saida_qwen(resposta_bruta: str) -> tuple[str, str]:
         flags=re.IGNORECASE,
     )
     minuta = re.sub(
-        r"(?m)^#*\s*\**\s*FUNDAMENTA[ÇC][ÃA]O|FUNDAMENTO\s*\**\s*:?$",
+        r"(?m)^#*\s*\**\s*(?:FUNDAMENTA[ÇC][ÃA]O|FUNDAMENTO)\s*\**\s*:?$",
         "**FUNDAMENTAÇÃO**",
         minuta,
         flags=re.IGNORECASE,
@@ -223,7 +215,7 @@ def pos_processar_saida_qwen(resposta_bruta: str) -> tuple[str, str]:
     )
 
     minuta = re.sub(
-        r"\n+(?:Maranh[ãa]o|S[ãa]o Lu[íi]s|\[LOCALIZACAO\]).*?(?:JUIZ DE DIREITO|VARA C[ÍI]VEL|\[DATA[^\]]*\]).*$",
+        r"\n+(?:Maranh[ãa]o|S[ãa]o Lu[íi]s|Caxias|Imperatriz|\[LOCALIZACAO\]).*?(?:JUIZ DE DIREITO|VARA C[ÍI]VEL|\[DATA[^\]]*\]).*$",
         "",
         minuta,
         flags=re.IGNORECASE | re.DOTALL,
@@ -237,7 +229,7 @@ def pos_processar_saida_qwen(resposta_bruta: str) -> tuple[str, str]:
             minuta,
         )
         itens_unicos = ", ".join(sorted(set(placeholders_residuais)))
-        alerta = f"ATENÇÃO AUTOMÁTICA: Verificar e preencher dado(s) não localizado(s) automaticamente na peça ({itens_unicos})."
+        alerta = f"ATENÇÃO AUTOMÁTICA: Verificar dado(s) não localizado(s) ({itens_unicos})."
         notas = f"1. {alerta}\n{notas}" if notas else f"1. {alerta}"
 
     if not notas:
@@ -247,10 +239,8 @@ def pos_processar_saida_qwen(resposta_bruta: str) -> tuple[str, str]:
 
 
 def gerar_minuta_assistida(texto_autos: str, macroclasse: str, resources: dict) -> dict:
-    """Orquestra a execução ponta a ponta chamada pelo endpoint /v1/generate."""
     t0 = time.time()
 
-    # 1. Recuperação semântica no ChromaDB
     chunks, _ = buscar_rag_com_chunking(
         texto_inteiro_teor=texto_autos,
         proc_id="REQ_WEB",
@@ -259,10 +249,8 @@ def gerar_minuta_assistida(texto_autos: str, macroclasse: str, resources: dict) 
         colecao_chroma=resources["colecao"],
     )
 
-    # 2. Montagem do prompt v2
     prompt_v2 = montar_prompt_final_v2(macroclasse, chunks, texto_autos)
 
-    # 3. Inferência local no Ollama (Qwen2.5-7B com janela de 16k tokens)
     resp = requests.post(
         f"{OLLAMA_URL}/api/generate",
         json={
@@ -271,7 +259,7 @@ def gerar_minuta_assistida(texto_autos: str, macroclasse: str, resources: dict) 
             "stream": False,
             "options": {
                 "temperature": 0.15,
-                "num_ctx": 4096,
+                "num_ctx": 6144,
                 "repeat_penalty": 1.1,
             },
         },
@@ -279,7 +267,6 @@ def gerar_minuta_assistida(texto_autos: str, macroclasse: str, resources: dict) 
     )
     resp.raise_for_status()
 
-    # 4. Pós-processamento determinístico (Regex)
     minuta, notas = pos_processar_saida_qwen(resp.json().get("response", ""))
 
     return {
